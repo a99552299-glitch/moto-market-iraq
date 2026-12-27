@@ -1,48 +1,279 @@
+import { randomUUID } from "node:crypto";
+import { and, desc, eq, gte, ilike, lte, or } from "drizzle-orm";
+import { Router, type IRouter } from "express";
 import {
-  index,
-  integer,
-  pgTable,
-  serial,
-  text,
-  timestamp,
-  uniqueIndex,
-} from "drizzle-orm/pg-core";
+  CreateListingBody,
+  CreateListingResponse,
+  DeleteListingParams,
+  GetListingParams,
+  GetListingResponse,
+  ListListingsQueryParams,
+  ListListingsResponse,
+  UpdateListingBody,
+  UpdateListingParams,
+  UpdateListingResponse,
+  UpdateOwnListingStatusBody,
+  UpdateOwnListingStatusParams,
+  UpdateOwnListingStatusResponse,
+} from "@workspace/api-zod";
+import { db, listingsTable } from "@workspace/db";
+import {
+  requireActiveAccount,
+  requireUserId,
+} from "../lib/market-auth";
+import {
+  deleteListingImages,
+  ListingImageError,
+  publishListingImages,
+  setListingImagesVisibility,
+} from "../lib/market-images";
 
-export const listingsTable = pgTable(
-  "moto_market_listings",
-  {
-    id: text("id").primaryKey(),
-    listingNumber: serial("listing_number").notNull(),
-    category: text("category").notNull(),
-    title: text("title").notNull(),
-    brand: text("brand").notNull(),
-    model: text("model").notNull(),
-    year: integer("year").notNull(),
-    priceIqd: integer("price_iqd").notNull(),
-    city: text("city").notNull(),
-    district: text("district").notNull(),
-    description: text("description").notNull(),
-    condition: text("condition").notNull(),
-    images: text("images").array().notNull().default([]),
-    sellerId: text("seller_id").notNull(),
-    sellerName: text("seller_name").notNull(),
-    phone: text("phone").notNull(),
-    whatsapp: text("whatsapp").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    status: text("status").notNull().default("active"),
-  },
-  (table) => [
-    uniqueIndex("moto_market_listings_number_idx").on(table.listingNumber),
-    index("moto_market_listings_public_idx").on(
-      table.status,
-      table.category,
-      table.city,
-      table.createdAt,
-    ),
-    index("moto_market_listings_seller_idx").on(table.sellerId),
-  ],
-);
+const router: IRouter = Router();
 
-export type ListingRow = typeof listingsTable.$inferSelect;
+function normalizeWhatsApp(value: string): string {
+  const digits = value.replace(/\D/g, "");
+  if (digits.startsWith("964")) return digits;
+  if (digits.startsWith("0")) return `964${digits.slice(1)}`;
+  return digits;
+}
+
+router.get("/listings", async (req, res): Promise<void> => {
+  const parsed = ListListingsQueryParams.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+
+  const filters = parsed.data;
+  const conditions = [eq(listingsTable.status, "active")];
+  if (filters.category) conditions.push(eq(listingsTable.category, filters.category));
+  if (filters.brand) conditions.push(eq(listingsTable.brand, filters.brand));
+  if (filters.city) conditions.push(eq(listingsTable.city, filters.city));
+  if (filters.minPrice !== undefined) {
+    conditions.push(gte(listingsTable.priceIqd, filters.minPrice));
+  }
+  if (filters.maxPrice !== undefined) {
+    conditions.push(lte(listingsTable.priceIqd, filters.maxPrice));
+  }
+  const search = filters.query?.trim();
+  if (search) {
+    const pattern = `%${search}%`;
+    const searchFilter = or(
+      ilike(listingsTable.title, pattern),
+      ilike(listingsTable.brand, pattern),
+      ilike(listingsTable.model, pattern),
+      ilike(listingsTable.city, pattern),
+      ilike(listingsTable.district, pattern),
+    );
+    if (searchFilter) conditions.push(searchFilter);
+  }
+
+  const rows = await db
+    .select()
+    .from(listingsTable)
+    .where(and(...conditions))
+    .orderBy(desc(listingsTable.createdAt));
+  res.json(ListListingsResponse.parse(rows));
+});
+
+router.get("/listings/:id", async (req, res): Promise<void> => {
+  const params = GetListingParams.safeParse(req.params);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+
+  const [listing] = await db
+    .select()
+    .from(listingsTable)
+    .where(eq(listingsTable.id, params.data.id));
+  if (!listing || listing.status === "hidden") {
+    res.status(404).json({ error: "Listing not found" });
+    return;
+  }
+  res.json(GetListingResponse.parse(listing));
+});
+
+router.post("/listings", async (req, res): Promise<void> => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  const account = await requireActiveAccount(userId, res);
+  if (!account) return;
+
+  const parsed = CreateListingBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+  const input = parsed.data;
+  try {
+    await publishListingImages(userId, input.images);
+  } catch (error) {
+    if (error instanceof ListingImageError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    throw error;
+  }
+
+  try {
+    const [listing] = await db
+      .insert(listingsTable)
+      .values({
+        id: randomUUID(),
+        category: input.category,
+        title: input.title.trim(),
+        brand: input.brand.trim(),
+        model: input.model.trim(),
+        year: input.year,
+        priceIqd: input.priceIqd,
+        city: input.city.trim(),
+        district: input.district.trim(),
+        description: input.description.trim(),
+        condition: input.condition.trim(),
+        images: input.images,
+        sellerId: userId,
+        sellerName: account.name,
+        phone: input.phone.trim(),
+        whatsapp: normalizeWhatsApp(input.whatsapp?.trim() || input.phone),
+        status: "active",
+      })
+      .returning();
+    res.status(201).json(CreateListingResponse.parse(listing));
+  } catch (error) {
+    try {
+      await setListingImagesVisibility(userId, input.images, "private");
+    } catch (cleanupError) {
+      req.log.error({ err: cleanupError }, "Could not privatize unused listing photos");
+    }
+    throw error;
+  }
+});
+
+router.patch("/listings/:id", async (req, res): Promise<void> => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  const account = await requireActiveAccount(userId, res);
+  if (!account) return;
+
+  const params = UpdateListingParams.safeParse(req.params);
+  const parsed = UpdateListingBody.safeParse(req.body);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+
+  const [existing] = await db
+    .select()
+    .from(listingsTable)
+    .where(and(eq(listingsTable.id, params.data.id), eq(listingsTable.sellerId, userId)));
+  if (!existing) {
+    res.status(404).json({ error: "Listing not found" });
+    return;
+  }
+
+  const input = parsed.data;
+  try {
+    await publishListingImages(userId, input.images);
+  } catch (error) {
+    if (error instanceof ListingImageError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    throw error;
+  }
+
+  const [listing] = await db
+    .update(listingsTable)
+    .set({
+      category: input.category,
+      title: input.title.trim(),
+      brand: input.brand.trim(),
+      model: input.model.trim(),
+      year: input.year,
+      priceIqd: input.priceIqd,
+      city: input.city.trim(),
+      district: input.district.trim(),
+      description: input.description.trim(),
+      condition: input.condition.trim(),
+      images: input.images,
+      sellerName: account.name,
+      phone: input.phone.trim(),
+      whatsapp: normalizeWhatsApp(input.whatsapp?.trim() || input.phone),
+    })
+    .where(and(eq(listingsTable.id, params.data.id), eq(listingsTable.sellerId, userId)))
+    .returning();
+
+  if (!listing) {
+    res.status(404).json({ error: "Listing not found" });
+    return;
+  }
+  const removedImages = existing.images.filter((path) => !input.images.includes(path));
+  try {
+    await deleteListingImages(removedImages);
+  } catch (error) {
+    req.log.error({ err: error }, "Could not remove replaced listing photos");
+  }
+  res.json(UpdateListingResponse.parse(listing));
+});
+
+router.delete("/listings/:id", async (req, res): Promise<void> => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  const account = await requireActiveAccount(userId, res);
+  if (!account) return;
+
+  const params = DeleteListingParams.safeParse(req.params);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+  const [listing] = await db
+    .delete(listingsTable)
+    .where(and(eq(listingsTable.id, params.data.id), eq(listingsTable.sellerId, userId)))
+    .returning();
+  if (!listing) {
+    res.status(404).json({ error: "Listing not found" });
+    return;
+  }
+  try {
+    await deleteListingImages(listing.images);
+  } catch (error) {
+    req.log.error({ err: error }, "Could not remove photos for deleted listing");
+  }
+  res.sendStatus(204);
+});
+
+router.patch("/listings/:id/status", async (req, res): Promise<void> => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  const account = await requireActiveAccount(userId, res);
+  if (!account) return;
+
+  const params = UpdateOwnListingStatusParams.safeParse(req.params);
+  const parsed = UpdateOwnListingStatusBody.safeParse(req.body);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+  const [listing] = await db
+    .update(listingsTable)
+    .set({ status: parsed.data.status })
+    .where(and(eq(listingsTable.id, params.data.id), eq(listingsTable.sellerId, userId)))
+    .returning();
+  if (!listing) {
+    res.status(404).json({ error: "Listing not found" });
+    return;
+  }
+  res.json(UpdateOwnListingStatusResponse.parse(listing));
+});
+
+export default router;
