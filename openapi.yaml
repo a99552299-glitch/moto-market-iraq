@@ -1,0 +1,699 @@
+openapi: 3.1.0
+info:
+  # Do not change the title, if the title changes, the import paths will be broken
+  title: Api
+  version: 0.1.0
+  description: API specification
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: listings
+    description: Marketplace listings and seller actions
+  - name: accounts
+    description: Authenticated user profiles and favorites
+  - name: admin
+    description: Administrator marketplace management
+  - name: Storage
+    description: Object storage upload and serving endpoints
+paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      description: Returns server health status
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+  /listings:
+    get:
+      operationId: listListings
+      tags: [listings]
+      summary: Search active listings
+      parameters:
+        - name: category
+          in: query
+          schema:
+            $ref: "#/components/schemas/ListingCategory"
+        - name: brand
+          in: query
+          schema:
+            type: string
+        - name: city
+          in: query
+          schema:
+            type: string
+        - name: minPrice
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: maxPrice
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: query
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Matching active listings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Listing"
+    post:
+      operationId: createListing
+      tags: [listings]
+      summary: Create a listing for the signed-in user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ListingInput"
+      responses:
+        "201":
+          description: Created listing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Listing"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "400":
+          description: Invalid listing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /listings/{id}:
+    get:
+      operationId: getListing
+      tags: [listings]
+      summary: Get a listing
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+      responses:
+        "200":
+          description: Listing details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Listing"
+        "404":
+          description: Listing not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    patch:
+      operationId: updateListing
+      tags: [listings]
+      summary: Update a listing owned by the signed-in user
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ListingUpdate"
+      responses:
+        "200":
+          description: Updated listing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Listing"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Listing not found or not owned by the user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    delete:
+      operationId: deleteListing
+      tags: [listings]
+      summary: Delete a listing owned by the signed-in user
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+      responses:
+        "204":
+          description: Listing deleted
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Listing not found or not owned by the user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /listings/{id}/status:
+    patch:
+      operationId: updateOwnListingStatus
+      tags: [listings]
+      summary: Mark an owned listing active or sold
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OwnListingStatusInput"
+      responses:
+        "200":
+          description: Updated listing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Listing"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Listing not found or not owned by the user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /users/me:
+    get:
+      operationId: getMyProfile
+      tags: [accounts]
+      summary: Get the signed-in user's marketplace profile
+      responses:
+        "200":
+          description: Current profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountProfile"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    patch:
+      operationId: updateMyProfile
+      tags: [accounts]
+      summary: Update the signed-in user's marketplace profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccountUpdate"
+      responses:
+        "200":
+          description: Updated profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountProfile"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /users/me/listings:
+    get:
+      operationId: listMyListings
+      tags: [accounts]
+      summary: List the signed-in user's listings
+      responses:
+        "200":
+          description: Listings owned by the signed-in user
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Listing"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /favorites:
+    get:
+      operationId: listMyFavorites
+      tags: [accounts]
+      summary: List the signed-in user's favorite listings
+      responses:
+        "200":
+          description: Favorite active listings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Listing"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /favorites/{listingId}:
+    put:
+      operationId: addFavorite
+      tags: [accounts]
+      summary: Add a listing to favorites
+      parameters:
+        - $ref: "#/components/parameters/ListingIdForFavorite"
+      responses:
+        "200":
+          description: Favorite saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Favorite"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Listing not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    delete:
+      operationId: removeFavorite
+      tags: [accounts]
+      summary: Remove a listing from favorites
+      parameters:
+        - $ref: "#/components/parameters/ListingIdForFavorite"
+      responses:
+        "204":
+          description: Favorite removed
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /admin/listings:
+    get:
+      operationId: listAdminListings
+      tags: [admin]
+      summary: List all listings for administrators
+      responses:
+        "200":
+          description: All marketplace listings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Listing"
+        "403":
+          description: Administrator role required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /admin/listings/{id}/status:
+    patch:
+      operationId: updateAdminListingStatus
+      tags: [admin]
+      summary: Change any listing's moderation status
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminListingStatusInput"
+      responses:
+        "200":
+          description: Updated listing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Listing"
+        "403":
+          description: Administrator role required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Listing not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /admin/listings/{id}:
+    delete:
+      operationId: deleteAdminListing
+      tags: [admin]
+      summary: Delete any listing as an administrator
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+      responses:
+        "204":
+          description: Listing deleted
+        "403":
+          description: Administrator role required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Listing not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /admin/users:
+    get:
+      operationId: listAdminUsers
+      tags: [admin]
+      summary: List registered user accounts
+      responses:
+        "200":
+          description: Registered accounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AdminUser"
+        "403":
+          description: Administrator role required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /admin/users/{userId}/status:
+    patch:
+      operationId: updateAdminUserStatus
+      tags: [admin]
+      summary: Suspend or reactivate a user account
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccountStatusInput"
+      responses:
+        "200":
+          description: Updated account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUser"
+        "403":
+          description: Administrator role required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Account not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /storage/uploads/request-url:
+    post:
+      operationId: requestUploadUrl
+      tags: [Storage]
+      summary: Request a presigned URL for an authenticated image upload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadUrlRequest"
+      responses:
+        "200":
+          description: Presigned upload URL generated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadUrlResponse"
+        "400":
+          description: Invalid upload metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /storage/objects/{objectPath}:
+    get:
+      operationId: getStorageObject
+      tags: [Storage]
+      summary: Serve a listing photo
+      parameters:
+        - name: objectPath
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Image content
+          content:
+            "*/*":
+              schema:
+                type: string
+                format: binary
+        "403":
+          description: Image is not public
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Image not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+components:
+  parameters:
+    ListingId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    ListingIdForFavorite:
+      name: listingId
+      in: path
+      required: true
+      schema:
+        type: string
+  schemas:
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+      required:
+        - status
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    ListingCategory:
+      type: string
+      enum: [motorcycle, bicycle]
+    ListingStatus:
+      type: string
+      enum: [active, hidden, sold]
+    AccountRole:
+      type: string
+      enum: [user, admin]
+    AccountStatus:
+      type: string
+      enum: [active, suspended]
+    Listing:
+      type: object
+      required:
+        - id
+        - listingNumber
+        - category
+        - title
+        - brand
+        - model
+        - year
+        - priceIqd
+        - city
+        - district
+        - description
+        - condition
+        - images
+        - sellerId
+        - sellerName
+        - phone
+        - whatsapp
+        - createdAt
+        - status
+      properties:
+        id: { type: string }
+        listingNumber: { type: integer, minimum: 1 }
+        category: { $ref: "#/components/schemas/ListingCategory" }
+        title: { type: string }
+        brand: { type: string }
+        model: { type: string }
+        year: { type: integer }
+        priceIqd: { type: integer, minimum: 1 }
+        city: { type: string }
+        district: { type: string }
+        description: { type: string }
+        condition: { type: string }
+        images:
+          type: array
+          items: { type: string }
+        sellerId: { type: string }
+        sellerName: { type: string }
+        phone: { type: string }
+        whatsapp: { type: string }
+        createdAt: { type: string, format: date-time }
+        status: { $ref: "#/components/schemas/ListingStatus" }
+    ListingInput:
+      type: object
+      required:
+        - category
+        - title
+        - brand
+        - model
+        - year
+        - priceIqd
+        - city
+        - district
+        - description
+        - condition
+        - images
+        - phone
+      properties:
+        category: { $ref: "#/components/schemas/ListingCategory" }
+        title: { type: string, minLength: 3, maxLength: 120 }
+        brand: { type: string, minLength: 1, maxLength: 80 }
+        model: { type: string, minLength: 1, maxLength: 80 }
+        year: { type: integer, minimum: 1950, maximum: 2035 }
+        priceIqd: { type: integer, minimum: 1, maximum: 1000000000 }
+        city: { type: string, minLength: 1, maxLength: 80 }
+        district: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string, minLength: 10, maxLength: 5000 }
+        condition: { type: string, minLength: 1, maxLength: 80 }
+        images:
+          type: array
+          maxItems: 4
+          items: { type: string, minLength: 1, maxLength: 500 }
+        phone: { type: string, minLength: 7, maxLength: 30 }
+        whatsapp: { type: string, maxLength: 30 }
+    ListingUpdate:
+      allOf:
+        - $ref: "#/components/schemas/ListingInput"
+    OwnListingStatusInput:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [active, sold]
+    AdminListingStatusInput:
+      type: object
+      required: [status]
+      properties:
+        status: { $ref: "#/components/schemas/ListingStatus" }
+    AccountProfile:
+      type: object
+      required: [id, name, email, phone, role, status]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        email: { type: string }
+        phone: { type: string }
+        role: { $ref: "#/components/schemas/AccountRole" }
+        status: { $ref: "#/components/schemas/AccountStatus" }
+    AccountUpdate:
+      type: object
+      required: [name, phone]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 100 }
+        phone: { type: string, maxLength: 30 }
+    AdminUser:
+      allOf:
+        - $ref: "#/components/schemas/AccountProfile"
+    AccountStatusInput:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [active, suspended]
+    Favorite:
+      type: object
+      required: [listingId]
+      properties:
+        listingId: { type: string }
+    UploadUrlRequest:
+      type: object
+      required: [name, size, contentType]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 255 }
+        size: { type: integer, minimum: 1, maximum: 12582912 }
+        contentType:
+          type: string
+          enum: [image/jpeg, image/png, image/webp]
+    UploadUrlResponse:
+      type: object
+      required: [uploadURL, objectPath]
+      properties:
+        uploadURL: { type: string, format: uri }
+        objectPath: { type: string }
+
